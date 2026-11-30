@@ -13,6 +13,7 @@ import com.b.beep.domain.attendance.domain.CheckpointResolver
 import com.b.beep.domain.attendance.domain.RoomCheckpointResolver
 import com.b.beep.domain.attendance.domain.entity.AttendanceEntity
 import com.b.beep.domain.attendance.domain.entity.AttendanceTypeEntity
+import com.b.beep.domain.attendance.error.AttendanceError
 import com.b.beep.domain.attendance.repository.AttendanceQueryRepository
 import com.b.beep.domain.attendance.repository.AttendanceRepository
 import com.b.beep.domain.attendance.repository.AttendanceSortModeDefaultRepository
@@ -54,8 +55,16 @@ class TeacherAttendanceService(
 ) {
     fun updateStudentStatuses(request: UpdateStatusesRequest) {
         val targetDate = request.date ?: LocalDate.now(ZoneId.of("Asia/Seoul"))
+        val userIds = request.userIds.distinct()
+        val roomId = request.roomId
+        if (roomId != null) {
+            val users = userRepository.findAllByIdInAndIsDeletedFalse(userIds)
+            if (users.size != userIds.size) throw CustomException(UserError.USER_NOT_FOUND)
+            updateRoomStatuses(users, request.typeId, targetDate, request.checkpointId, roomId)
+            return
+        }
 
-        request.userIds.distinct().forEach { userId ->
+        userIds.forEach { userId ->
             updateStudentStatus(
                 UpdateStatusRequest(
                     userId = userId,
@@ -71,8 +80,14 @@ class TeacherAttendanceService(
         val user = userRepository.findByIdAndIsDeletedFalse(request.userId)
             ?: throw CustomException(UserError.USER_NOT_FOUND)
 
-        val status = attendanceTypeService.getAttendanceTypeEntityById(request.statusId)
         val targetDate = request.date ?: LocalDate.now(ZoneId.of("Asia/Seoul"))
+        val roomId = request.roomId
+        if (roomId != null) {
+            updateRoomStatuses(listOf(user), request.statusId, targetDate, request.checkpointId, roomId)
+            return
+        }
+
+        val status = attendanceTypeService.getAttendanceTypeEntityById(request.statusId)
         val targetCheckpoint = request.checkpointId?.let { checkpointRepository.findByIdOrNull(it) }
             ?: run {
                 val grade = studentInfoRepository.findByUser(user)?.grade
@@ -83,7 +98,41 @@ class TeacherAttendanceService(
                 )
             }
         val attendance = attendanceRepository.findByCheckpointAndUserAndDate(targetCheckpoint, user, targetDate)
+        saveStudentStatus(user, status, targetDate, targetCheckpoint, attendance)
+    }
 
+    private fun updateRoomStatuses(
+        users: List<UserEntity>,
+        typeId: Long,
+        date: LocalDate,
+        checkpointId: Long?,
+        roomId: Long
+    ) {
+        val room = getActiveRoom(roomId)
+        val checkpoint = if (checkpointId != null) {
+            checkpointRepository.findByIdAndIsDeletedFalse(checkpointId)
+                ?: throw CustomException(CheckpointError.CHECKPOINT_NOT_FOUND)
+        } else {
+            roomCheckpointResolver.getCurrentCheckpointOrNearest(date, room, requestedGrade = null)
+        }
+        val placements = attendancePlacementService.resolvePlacements(users, date, checkpoint)
+        if (users.any { placements[it.id]?.room?.id != roomId }) {
+            throw CustomException(AttendanceError.ROOM_PLACEMENT_CHANGED)
+        }
+
+        val status = attendanceTypeService.getAttendanceTypeEntityById(typeId)
+        users.forEach { user ->
+            saveStudentStatus(user, status, date, checkpoint, placements[user.id]?.attendance)
+        }
+    }
+
+    private fun saveStudentStatus(
+        user: UserEntity,
+        status: AttendanceTypeEntity,
+        date: LocalDate,
+        checkpoint: AttendanceCheckpointEntity,
+        attendance: AttendanceEntity?
+    ) {
         if (status.name == AttendanceTypeEntity.NOT_ATTENDED_TYPE_NAME) {
             attendance?.let {
                 if (!it.isSystemDerived()) {
@@ -93,20 +142,13 @@ class TeacherAttendanceService(
             return
         }
 
-        if (attendance != null) {
-            attendance.type = status
-            attendanceRepository.save(attendance)
-        } else {
-            attendanceRepository.save(
-                AttendanceEntity(
-                    user = user,
-                    checkpoint = targetCheckpoint,
-                    type = status,
-                    room = null,
-                    date = targetDate
-                )
-            )
-        }
+        val record = attendance?.apply { type = status } ?: AttendanceEntity(
+            user = user,
+            checkpoint = checkpoint,
+            type = status,
+            date = date
+        )
+        attendanceRepository.save(record)
     }
 
     fun getAttendances(

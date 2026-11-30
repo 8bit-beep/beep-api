@@ -606,6 +606,7 @@ Authorization: Bearer {accessToken}
 | `statusId` | Long | O | 변경할 출석 타입 ID |
 | `date` | LocalDate | X | 날짜 (기본: 오늘) |
 | `checkpointId` | Long | X | 체크포인트 ID (기본: 현재) |
+| `roomId` | Long | X | 실별 출석 화면에서 변경할 때 검증할 실 ID |
 
 ---
 
@@ -627,8 +628,11 @@ Authorization: Bearer {accessToken}
 | `typeId` | Long | O | 공통으로 적용할 출석 타입 ID |
 | `date` | LocalDate | X | 날짜 (기본: 오늘) |
 | `checkpointId` | Long | X | 체크포인트 ID (기본: 현재) |
+| `roomId` | Long | X | 실별 출석 화면에서 변경할 때 검증할 실 ID |
 
 타입이 다른 학생 그룹은 `typeId`별로 요청을 나누어 호출합니다. 중복된 학생 ID는 한 번만 처리됩니다.
+
+실별 출석 화면의 단건·일괄 요청에는 `roomId`와 조회 응답의 `date`, `checkpoint.id`를 각각 `roomId`, `date`, `checkpointId`로 보냅니다. `roomId`를 지정하고 `checkpointId`를 생략하면 해당 실의 현재 또는 가까운 체크포인트를 사용합니다. 선택한 학생 중 다른 실에 배치되었거나 배치 실이 없는 학생이 있으면 전체 요청을 `409 Conflict` (`ROOM_PLACEMENT_CHANGED`)로 거절합니다.
 
 **Response** `204 No Content`
 

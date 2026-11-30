@@ -35,7 +35,7 @@ class TeacherAttendanceController(
 
     @Operation(
         summary = "선택 학생 출석 상태 일괄 변경",
-        description = "선택한 학생들의 출석 상태를 동일한 출석 타입으로 일괄 변경합니다."
+        description = "선택한 학생들의 출석 상태를 일괄 변경합니다. roomId 입력 시 모든 학생의 실 배치를 저장 전에 확인합니다."
     )
     @PatchMapping("/statuses")
     @ResponseStatus(HttpStatus.NO_CONTENT)
