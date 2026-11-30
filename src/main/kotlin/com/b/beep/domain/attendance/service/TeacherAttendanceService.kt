@@ -4,6 +4,9 @@ import com.b.beep.domain.attendance.controller.dto.request.UpdateStatusRequest
 import com.b.beep.domain.attendance.controller.dto.request.UpdateStatusesRequest
 import com.b.beep.domain.attendance.controller.dto.response.AttendanceStudentResponse
 import com.b.beep.domain.attendance.controller.dto.response.AttendanceTypeResponse
+import com.b.beep.domain.attendance.controller.dto.response.RoomAttendanceResponse
+import com.b.beep.domain.attendance.controller.dto.response.RoomAttendanceStudentResponse
+import com.b.beep.domain.attendance.controller.dto.response.RoomAttendanceSummaryResponse
 import com.b.beep.domain.attendance.controller.dto.response.StatusResponse
 import com.b.beep.domain.attendance.domain.CheckpointResolver
 import com.b.beep.domain.attendance.domain.RoomCheckpointResolver
@@ -11,10 +14,13 @@ import com.b.beep.domain.attendance.domain.entity.AttendanceEntity
 import com.b.beep.domain.attendance.domain.entity.AttendanceTypeEntity
 import com.b.beep.domain.attendance.repository.AttendanceQueryRepository
 import com.b.beep.domain.attendance.repository.AttendanceRepository
+import com.b.beep.domain.attendance.repository.AttendanceSortModeDefaultRepository
+import com.b.beep.domain.attendance.repository.AttendanceSortModeRepository
 import com.b.beep.domain.checkpoint.controller.dto.response.CheckpointSimpleResponse
 import com.b.beep.domain.checkpoint.domain.entity.AttendanceCheckpointEntity
 import com.b.beep.domain.checkpoint.error.CheckpointError
 import com.b.beep.domain.checkpoint.repository.AttendanceCheckpointRepository
+import com.b.beep.domain.room.domain.entity.RoomEntity
 import com.b.beep.domain.room.error.RoomError
 import com.b.beep.domain.room.repository.RoomRepository
 import com.b.beep.domain.user.domain.entity.StudentInfoEntity
@@ -41,7 +47,9 @@ class TeacherAttendanceService(
     private val attendanceTypeService: AttendanceTypeService,
     private val userRepository: UserRepository,
     private val attendancePlacementService: AttendancePlacementService,
-    private val roomCheckpointResolver: RoomCheckpointResolver
+    private val roomCheckpointResolver: RoomCheckpointResolver,
+    private val attendanceSortModeRepository: AttendanceSortModeRepository,
+    private val attendanceSortModeDefaultRepository: AttendanceSortModeDefaultRepository
 ) {
     fun updateStudentStatuses(request: UpdateStatusesRequest) {
         val targetDate = request.date ?: LocalDate.now(ZoneId.of("Asia/Seoul"))
@@ -148,6 +156,76 @@ class TeacherAttendanceService(
         return filteredUsers.map { it.toResponse(targetDate, checkpoint) }
     }
 
+    @Transactional(readOnly = true)
+    fun getRoomAttendance(roomId: Long): RoomAttendanceResponse {
+        val date = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        val room = getActiveRoom(roomId)
+        val checkpoint = roomCheckpointResolver.getCurrentCheckpointOrNearest(date, room, requestedGrade = null)
+        val sortModes = attendanceSortModeRepository.findAllByDateAndCheckpoint(date, checkpoint)
+        val users = attendanceQueryRepository.findAllByFilters(date = date, checkpoint = checkpoint)
+        val placements = attendancePlacementService.resolvePlacements(users, date, checkpoint, sortModes)
+        val grade = room.grade
+        val classNumber = room.classNumber
+        val classRoster = if (grade != null && classNumber != null) {
+            val type = sortModes.firstOrNull { it.grade == grade }?.type
+                ?: attendanceSortModeDefaultRepository
+                    .findAllByDayOfWeekAndCheckpointInAndTypeIsDeletedFalse(date.dayOfWeek, listOf(checkpoint))
+                    .firstOrNull { it.grade == grade }?.type
+            when (type?.name) {
+                AttendanceTypeEntity.CLASSROOM_STUDY_TYPE_NAME, AttendanceTypeEntity.AFTER_SCHOOL_TYPE_NAME ->
+                    placements.filterValues { it.studentInfo?.grade == grade && it.studentInfo.classNumber == classNumber }
+                else -> null
+            }
+        } else {
+            null
+        }
+
+        val students = users.mapNotNull { user ->
+            val placement = placements[user.id] ?: return@mapNotNull null
+            val canEdit = placement.room?.id == roomId
+            if (!canEdit && classRoster?.containsKey(user.id) != true) return@mapNotNull null
+            val studentInfo = placement.studentInfo ?: throw CustomException(UserError.STUDENT_INFO_NOT_FOUND)
+
+            RoomAttendanceStudentResponse(
+                userId = user.id!!,
+                name = user.name,
+                studentId = generateStudentId(studentInfo),
+                status = placement.attendance?.type?.let(AttendanceTypeResponse::of),
+                isLate = placement.attendance?.isLate ?: false,
+                placementType = placement.placementType?.let(AttendanceTypeResponse::of),
+                placementRoomId = placement.room?.id,
+                placementRoomName = placement.room?.name,
+                canEdit = canEdit
+            )
+        }
+
+        return RoomAttendanceResponse(
+            date = date,
+            checkpoint = CheckpointSimpleResponse.of(checkpoint),
+            summary = classRoster?.let { summarizeClassAttendance(it.values, roomId) },
+            students = students
+        )
+    }
+
+    private fun summarizeClassAttendance(
+        classRoster: Collection<AttendancePlacement>,
+        roomId: Long
+    ): RoomAttendanceSummaryResponse {
+        val countsByStatus = classRoster.mapNotNull { it.attendance?.type?.name }.groupingBy { it }.eachCount()
+
+        return RoomAttendanceSummaryResponse(
+            presentCount = classRoster.count { placement ->
+                val attendance = placement.attendance
+                placement.room?.id == roomId && attendance != null &&
+                    !attendance.isSystemDerived() && attendance.type.name !in NON_PRESENT_TYPES
+            },
+            totalCount = classRoster.size,
+            outSleepingCount = countsByStatus[AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME] ?: 0,
+            outgoingCount = countsByStatus[AttendanceTypeEntity.OUTGOING_TYPE_NAME] ?: 0,
+            roomMoveCount = countsByStatus[AttendanceTypeEntity.SHIFT_ATTEND_TYPE_NAME] ?: 0
+        )
+    }
+
     fun getAllCheckpointAttendances(
         date: LocalDate?,
         roomId: Long?,
@@ -205,5 +283,18 @@ class TeacherAttendanceService(
 
     private fun generateStudentId(studentInfo: StudentInfoEntity): String {
         return String.format("%d%d%02d", studentInfo.grade, studentInfo.classNumber, studentInfo.num)
+    }
+
+    private fun getActiveRoom(roomId: Long): RoomEntity =
+        roomRepository.findByIdAndIsDeletedFalse(roomId) ?: throw CustomException(RoomError.ROOM_NOT_FOUND)
+
+    companion object {
+        private val NON_PRESENT_TYPES = setOf(
+            AttendanceTypeEntity.NOT_ATTENDED_TYPE_NAME,
+            AttendanceTypeEntity.DEFAULT_ABSENCE_TYPE_NAME,
+            AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME,
+            AttendanceTypeEntity.OUTGOING_TYPE_NAME,
+            AttendanceTypeEntity.SCHOOL_EVENT_TYPE_NAME
+        )
     }
 }

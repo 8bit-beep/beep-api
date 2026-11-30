@@ -302,7 +302,10 @@ Authorization: Bearer {accessToken}
   "grade": 2,
   "classNumber": 3,
   "floor": 4,
-  "currentStudentCount": 10
+  "currentStudentCount": 10,
+  "totalStudentCount": 18,
+  "outSleepingCount": 1,
+  "outgoingCount": 1
 }
 ```
 
@@ -335,6 +338,8 @@ Authorization: Bearer {accessToken}
 - 현재 체크포인트가 없거나 해당 스케줄 학생이 없으면 `0`을 반환합니다.
 
 원 스케줄 기준으로 집계하며, 실이동으로 이 실에 들어온 학생은 별도로 더하지 않습니다.
+
+학년과 반이 지정된 교실은 `totalStudentCount`(재적 인원), `outSleepingCount`(외박), `outgoingCount`(외출)도 반환합니다. 세 값은 교실 배치 여부와 관계없이 해당 반의 재적 학생 전원을 기준으로 집계합니다. 현재 체크포인트가 없으면 외박·외출은 `0`입니다.
 
 ### 4.6 비콘 등록 반 조회
 
@@ -507,6 +512,7 @@ Authorization: Bearer {accessToken}
 | `/attendances/beacon` | `POST` | 비콘으로 출석하기 | 학생 |
 | `/attendances/cancel` | `PATCH` | 출석 취소 | 학생 |
 | `/attendances` | `GET` | 출석 현황 조회 | 교사 |
+| `/attendances/rooms/{roomId}` | `GET` | 실별 현재 출석과 교실 인원 요약 조회 | 교사 |
 | `/attendances/status` | `PATCH` | 출석 상태 변경 | 교사 |
 | `/attendances/statuses` | `PATCH` | 선택 학생 출석 상태 일괄 변경 | 교사 |
 | `/attendances/histories` | `GET` | 출석 히스토리 파일 목록 | 교사 |
@@ -703,6 +709,13 @@ Authorization: Bearer {accessToken}
 학년은 1~3이며, 선택 가능한 타입은 동아리·교실자습·나르샤·방과후입니다. `typeId: null`을 보내면 해당 학년의 오늘 현재/가까운 체크포인트 변경값을 삭제하여 기본 스케줄로 복원합니다. 이 경우 학생 출석에 따른 스케줄 갱신도 다시 허용됩니다.
 
 **Response** `200 OK`: GET과 동일한 형식으로 변경 후 학년별 변경값과 기본값을 반환합니다.
+
+### 8.8 실별 현재 출석 조회 (교사)
+
+`GET /attendances/rooms/{roomId}`는 서울 기준 `date`, 실의 현재 또는 가까운 `checkpoint`(`id`, `name`), `summary`, `students`를 반환합니다.
+
+- 교실자습·방과후에는 실 배치 명단에 반 전체 재적 학생을 포함합니다. `summary`에는 재적 학생 기준 `presentCount`, `totalCount`, `outSleepingCount`, `outgoingCount`, `roomMoveCount`가 있습니다. 분자는 이 교실에 배치되어 출석한 학생 수입니다. 그 외 스케줄에서는 실 배치 명단과 `summary: null`을 반환합니다.
+- 각 학생에는 `userId`, `studentId`, `name`, `status`, `isLate`, `placementType`, `placementRoomId`, `placementRoomName`, `canEdit`가 있습니다. `status`는 기록이 없으면 `null`입니다. `placementType`은 배치 근거가 된 출석 또는 스케줄 타입입니다. 조회한 실에 배치된 학생만 `canEdit: true`입니다.
 
 ---
 

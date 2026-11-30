@@ -15,6 +15,7 @@ import com.b.beep.domain.room.repository.RoomRepository
 import com.b.beep.domain.user.domain.entity.StudentScheduleEntity
 import com.b.beep.domain.user.domain.entity.UserEntity
 import com.b.beep.domain.user.domain.enums.UserRole
+import com.b.beep.domain.user.repository.StudentInfoRepository
 import com.b.beep.domain.user.repository.StudentScheduleRepository
 import com.b.beep.global.exception.CustomException
 import org.hamcrest.Matchers.contains
@@ -57,6 +58,9 @@ class RoomServiceTest {
 
     @Mock
     private lateinit var roomClubNameResolver: RoomClubNameResolver
+
+    @Mock
+    private lateinit var studentInfoRepository: StudentInfoRepository
 
     @Spy
     private var beaconService = BeaconService()
