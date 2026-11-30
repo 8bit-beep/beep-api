@@ -3,6 +3,7 @@ package com.b.beep.domain.attendance.controller
 import com.b.beep.domain.attendance.controller.dto.request.UpdateStatusRequest
 import com.b.beep.domain.attendance.controller.dto.request.UpdateStatusesRequest
 import com.b.beep.domain.attendance.controller.dto.response.AttendanceStudentResponse
+import com.b.beep.domain.attendance.controller.dto.response.RoomAttendanceResponse
 import com.b.beep.domain.attendance.service.TeacherAttendanceService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
@@ -34,7 +35,7 @@ class TeacherAttendanceController(
 
     @Operation(
         summary = "선택 학생 출석 상태 일괄 변경",
-        description = "선택한 학생들의 출석 상태를 동일한 출석 타입으로 일괄 변경합니다."
+        description = "선택한 학생들의 출석 상태를 일괄 변경합니다. roomId 입력 시 모든 학생의 실 배치를 저장 전에 확인합니다."
     )
     @PatchMapping("/statuses")
     @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -64,6 +65,12 @@ class TeacherAttendanceController(
             isCurrentCheckpoint
         )
     }
+
+    @Operation(summary = "실별 현재 출석 조회", description = "실 배치 명단을 조회합니다. 교실자습·방과후의 교실은 반 전체 명단과 인원 요약을 함께 반환합니다.")
+    @GetMapping("/rooms/{roomId}")
+    fun getRoomAttendance(
+        @PathVariable @Positive(message = "실 ID는 양수여야 합니다") roomId: Long
+    ): RoomAttendanceResponse = teacherAttendanceService.getRoomAttendance(roomId)
 
     @Operation(summary = "모든 체크포인트 출석 조회", description = "모든 교시의 출석 상태를 한 번에 조회합니다.")
     @GetMapping("/all-checkpoints")

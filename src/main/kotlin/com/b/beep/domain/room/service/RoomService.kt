@@ -12,6 +12,8 @@ import com.b.beep.domain.room.domain.RoomClubNameResolver
 import com.b.beep.domain.room.domain.entity.RoomEntity
 import com.b.beep.domain.room.error.RoomError
 import com.b.beep.domain.room.repository.RoomRepository
+import com.b.beep.domain.user.domain.entity.UserEntity
+import com.b.beep.domain.user.repository.StudentInfoRepository
 import com.b.beep.domain.user.repository.StudentScheduleRepository
 import com.b.beep.global.exception.CustomException
 import org.springframework.stereotype.Service
@@ -27,7 +29,8 @@ class RoomService(
     private val studentScheduleRepository: StudentScheduleRepository,
     private val attendanceRepository: AttendanceRepository,
     private val roomClubNameResolver: RoomClubNameResolver,
-    private val beaconService: BeaconService
+    private val beaconService: BeaconService,
+    private val studentInfoRepository: StudentInfoRepository
 ) {
     fun createRoom(request: CreateRoomRequest): RoomResponse {
         if (roomRepository.existsByNameAndIsDeletedFalse(request.name)) {
@@ -56,17 +59,7 @@ class RoomService(
                 { it.name }
             ))
 
-        val today = getToday()
-        val checkpointByRoomId = roomCheckpointResolver.getCurrentCheckpoints(today, rooms)
-        val displayNameByRoomId = roomClubNameResolver.resolveDisplayNames(rooms, today)
-
-        return rooms.map { room ->
-            RoomResponse.of(
-                room,
-                name = displayNameByRoomId[room.id] ?: room.name,
-                currentStudentCount = computeCurrentStudentCount(room, checkpointByRoomId[room.id], today)
-            )
-        }
+        return toRoomResponses(rooms)
     }
 
     @Transactional(readOnly = true)
@@ -95,17 +88,7 @@ class RoomService(
     }
 
     @Transactional(readOnly = true)
-    fun getRoom(roomId: Long): RoomResponse {
-        val room = getRoomEntityById(roomId)
-        val today = getToday()
-        val checkpoint = roomCheckpointResolver.getCurrentCheckpoints(today, listOf(room))[room.id]
-        val displayName = roomClubNameResolver.resolveDisplayNames(listOf(room), today)[room.id] ?: room.name
-        return RoomResponse.of(
-            room,
-            name = displayName,
-            currentStudentCount = computeCurrentStudentCount(room, checkpoint, today)
-        )
-    }
+    fun getRoom(roomId: Long): RoomResponse = toRoomResponses(listOf(getRoomEntityById(roomId))).single()
 
     fun updateRoom(roomId: Long, request: UpdateRoomRequest): RoomResponse {
         val room = getRoomEntityById(roomId)
@@ -135,30 +118,56 @@ class RoomService(
         return LocalDate.now(ZoneId.of("Asia/Seoul"))
     }
 
-    // 이 실에 스케줄된 학생 중 현재 체크포인트 출석 기록이 있고 외박·외출이 아닌 학생을 집계한다.
-    // 출석 기록이 없는 미출석 학생은 기존처럼 제외한다.
-    private fun computeCurrentStudentCount(
+    private fun toRoomResponses(rooms: List<RoomEntity>): List<RoomResponse> {
+        val today = getToday()
+        val checkpointByRoomId = roomCheckpointResolver.getCurrentCheckpoints(today, rooms)
+        val displayNameByRoomId = roomClubNameResolver.resolveDisplayNames(rooms, today)
+        val studentsByClass = if (rooms.any { it.grade != null && it.classNumber != null }) {
+            studentInfoRepository.findAllByUserIsDeletedFalse().groupBy({ it.grade to it.classNumber }, { it.user })
+        } else {
+            emptyMap()
+        }
+
+        return rooms.map { room ->
+            val grade = room.grade
+            val classNumber = room.classNumber
+            val classStudents = if (grade != null && classNumber != null) {
+                studentsByClass[grade to classNumber].orEmpty()
+            } else {
+                null
+            }
+            toRoomResponse(room, displayNameByRoomId[room.id] ?: room.name, checkpointByRoomId[room.id], today, classStudents)
+        }
+    }
+
+    private fun toRoomResponse(
         room: RoomEntity,
+        name: String,
         checkpoint: AttendanceCheckpointEntity?,
-        today: LocalDate
-    ): Int {
-        if (checkpoint == null) return 0
+        today: LocalDate,
+        classStudents: List<UserEntity>?
+    ): RoomResponse {
+        val scheduledStudents = checkpoint?.let {
+            studentScheduleRepository.findAllByRoomAndDayOfWeekAndCheckpoint(room, today.dayOfWeek, it).map { it.user }
+        }.orEmpty()
+        val users = (scheduledStudents + classStudents.orEmpty()).distinctBy { it.id }
+        val typeNameByUserId = if (checkpoint != null && users.isNotEmpty()) {
+            attendanceRepository.findAllByUsersAndCheckpointIdAndDate(users, checkpoint.id!!, today)
+                .associate { it.user.id to it.type.name }
+        } else {
+            emptyMap()
+        }
 
-        val schedules = studentScheduleRepository.findAllByRoomAndDayOfWeekAndCheckpoint(
-            room, today.dayOfWeek, checkpoint
-        )
-        if (schedules.isEmpty()) return 0
-
-        val users = schedules.map { it.user }
-        val typeNameByUserId = attendanceRepository
-            .findAllByUsersAndCheckpointIdAndDate(users, checkpoint.id!!, today)
-            .associate { it.user.id to it.type.name }
-
-        return users.count { user ->
+        val currentStudentCount = scheduledStudents.count { user ->
             val typeName = typeNameByUserId[user.id]
             typeName != null &&
                 typeName != AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME &&
                 typeName != AttendanceTypeEntity.OUTGOING_TYPE_NAME
         }
+        return RoomResponse.of(room, name, currentStudentCount).copy(
+            totalStudentCount = classStudents?.size,
+            outSleepingCount = classStudents?.count { typeNameByUserId[it.id] == AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME },
+            outgoingCount = classStudents?.count { typeNameByUserId[it.id] == AttendanceTypeEntity.OUTGOING_TYPE_NAME }
+        )
     }
 }

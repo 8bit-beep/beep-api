@@ -14,5 +14,8 @@ data class UpdateStatusRequest(
     val statusId: Long,
 
     val date: LocalDate? = null,
-    val checkpointId: Long? = null
+    val checkpointId: Long? = null,
+
+    @field:Positive(message = "실 ID는 양수여야 합니다")
+    val roomId: Long? = null
 )
