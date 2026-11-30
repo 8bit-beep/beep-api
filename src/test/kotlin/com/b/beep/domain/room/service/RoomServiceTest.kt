@@ -12,6 +12,7 @@ import com.b.beep.domain.room.domain.RoomClubNameResolver
 import com.b.beep.domain.room.domain.entity.RoomEntity
 import com.b.beep.domain.room.error.RoomError
 import com.b.beep.domain.room.repository.RoomRepository
+import com.b.beep.domain.user.domain.entity.StudentInfoEntity
 import com.b.beep.domain.user.domain.entity.StudentScheduleEntity
 import com.b.beep.domain.user.domain.entity.UserEntity
 import com.b.beep.domain.user.domain.enums.UserRole
@@ -158,8 +159,8 @@ class RoomServiceTest {
     inner class GetRooms {
 
         @Test
-        @DisplayName("현재 학생 수 - 외박·외출과 출석 기록 없는 학생을 제외한다")
-        fun currentStudentCount_excludesOutSleepingOutgoingAndNoAttendance() {
+        @DisplayName("목록과 상세에서 교실 스케줄 밖 학생도 재적 인원과 외박·외출에 집계한다")
+        fun countsAllClassStudentsInListAndDetail() {
             val room = createRoomEntity()
             val checkpoint = createCheckpoint()
             val today = LocalDate.now()
@@ -170,7 +171,11 @@ class RoomServiceTest {
                 AttendanceTypeEntity(id = 4L, name = AttendanceTypeEntity.OUTGOING_TYPE_NAME)
             )
             val students = (1L..5L).map { createStudent(it) }
-            val schedules = students.map { student ->
+            val roster = students.mapIndexed { index, user ->
+                StudentInfoEntity(user = user, grade = 1, classNumber = 1, num = index + 1)
+            }
+            val scheduledStudents = listOf(students[0], students[1], students[4])
+            val schedules = scheduledStudents.map { student ->
                 StudentScheduleEntity(
                     user = student,
                     dayOfWeek = today.dayOfWeek,
@@ -184,17 +189,25 @@ class RoomServiceTest {
             }
 
             `when`(roomRepository.findAllByIsDeletedFalse()).thenReturn(listOf(room))
+            `when`(roomRepository.findByIdAndIsDeletedFalse(room.id!!)).thenReturn(room)
+            `when`(studentInfoRepository.findAllByUserIsDeletedFalse()).thenReturn(roster)
             `when`(roomCheckpointResolver.getCurrentCheckpoints(any(), eq(listOf(room))))
                 .thenReturn(mapOf(room.id!! to checkpoint))
             `when`(roomClubNameResolver.resolveDisplayNames(any(), any())).thenReturn(mapOf(room.id!! to room.name))
             `when`(studentScheduleRepository.findAllByRoomAndDayOfWeekAndCheckpoint(eq(room), any(), eq(checkpoint)))
                 .thenReturn(schedules)
-            `when`(attendanceRepository.findAllByUsersAndCheckpointIdAndDate(eq(students), eq(checkpoint.id!!), any()))
+            val users = (scheduledStudents + students).distinct()
+            `when`(attendanceRepository.findAllByUsersAndCheckpointIdAndDate(eq(users), eq(checkpoint.id!!), any()))
                 .thenReturn(attendances)
 
-            val result = roomService.getRooms()
+            val fromList = roomService.getRooms().single()
+            val fromDetail = roomService.getRoom(room.id!!)
 
-            assertEquals(2, result.single().currentStudentCount)
+            assertEquals(fromList, fromDetail)
+            assertEquals(2, fromList.currentStudentCount)
+            assertEquals(5, fromList.totalStudentCount)
+            assertEquals(1, fromList.outSleepingCount)
+            assertEquals(1, fromList.outgoingCount)
         }
 
         @Test
