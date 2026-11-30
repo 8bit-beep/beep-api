@@ -547,6 +547,8 @@ Authorization: Bearer {accessToken}
 
 ### 8.3 출석 현황 조회 (교사)
 
+`grade`, `classNumber`, `isCurrentCheckpoint=true`로 반별 현재 출석을 조회하면 배치 실이 있는 학생에 `room`(`id`, `name`)과 `typeName`(예: `방과후`)을 반환합니다. 현재 체크포인트의 출석실·수동 배치·학생별 스케줄 순으로 실을 결정합니다. `statuses`는 출석 기록을 나타냅니다.
+
 **GET /attendances Query Parameters**
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |

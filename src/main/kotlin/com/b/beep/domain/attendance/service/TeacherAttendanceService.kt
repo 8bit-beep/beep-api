@@ -2,6 +2,7 @@ package com.b.beep.domain.attendance.service
 
 import com.b.beep.domain.attendance.controller.dto.request.UpdateStatusRequest
 import com.b.beep.domain.attendance.controller.dto.request.UpdateStatusesRequest
+import com.b.beep.domain.attendance.controller.dto.response.AttendanceRoomResponse
 import com.b.beep.domain.attendance.controller.dto.response.AttendanceStudentResponse
 import com.b.beep.domain.attendance.controller.dto.response.AttendanceTypeResponse
 import com.b.beep.domain.attendance.controller.dto.response.RoomAttendanceResponse
@@ -146,6 +147,12 @@ class TeacherAttendanceService(
             classNumber = classNumber,
             isCurrentCheckpoint = isCurrentCheckpoint
         )
+        if (isCurrentCheckpoint && grade != null && classNumber != null && checkpoint != null) {
+            val placements = attendancePlacementService.resolvePlacements(users, targetDate, checkpoint)
+            return users.filter { room == null || placements[it.id]?.room?.id == room.id }
+                .map { it.toResponse(targetDate, checkpoint, placements[it.id]) }
+        }
+
         val filteredUsers = if (useRoomPlacementFilter) {
             val placementRoomByUserId = attendancePlacementService.resolveRooms(users, targetDate, checkpoint!!)
             users.filter { placementRoomByUserId[it.id]?.id == room!!.id }
@@ -253,11 +260,15 @@ class TeacherAttendanceService(
         return users.map { it.toResponse(targetDate, checkpoint = null) }
     }
 
-    private fun UserEntity.toResponse(date: LocalDate,
-                                      checkpoint: AttendanceCheckpointEntity?): AttendanceStudentResponse {
-        val studentInfo = studentInfoRepository.findByUser(this)
+    private fun UserEntity.toResponse(
+        date: LocalDate,
+        checkpoint: AttendanceCheckpointEntity?,
+        placement: AttendancePlacement? = null
+    ): AttendanceStudentResponse {
+        val studentInfo = placement?.studentInfo ?: studentInfoRepository.findByUser(this)
             ?: throw CustomException(UserError.STUDENT_INFO_NOT_FOUND)
-        val attendances = attendanceRepository.findAllByUserAndDate(this, date)
+        val attendances = if (placement != null) listOfNotNull(placement.attendance)
+            else attendanceRepository.findAllByUserAndDate(this, date)
         val checkpoints = checkpoint?.let { listOf(it) }
             ?: run {
                 val grade = studentInfo.grade
@@ -272,12 +283,15 @@ class TeacherAttendanceService(
                 isLate = attendance?.isLate ?: false)
         }
 
+        val room = placement?.room?.takeUnless { it.isDeleted }
         return AttendanceStudentResponse(
             userId = this.id!!,
             username = this.username,
             name = this.name,
             studentId = generateStudentId(studentInfo),
-            statuses = statuses
+            statuses = statuses,
+            room = room?.let { AttendanceRoomResponse(it.id!!, it.name) },
+            typeName = room?.let { placement.placementType?.name }
         )
     }
 
