@@ -112,11 +112,14 @@ class NotificationTargetQueryRepositoryTest(
         val checkpoint = saveCheckpoint()
         val otherCheckpoint = saveCheckpoint()
         val attendanceType = persistAndReturn(AttendanceTypeEntity(name = "정상 출석"))
+        val outSleepingType = persistAndReturn(AttendanceTypeEntity(name = AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME))
+        val outgoingType = persistAndReturn(AttendanceTypeEntity(name = AttendanceTypeEntity.OUTGOING_TYPE_NAME))
         saveStudent("missing", grade = 1)
         val attended = saveStudent("attended", grade = 1)
+        val outgoing = saveStudent("outgoing", grade = 1)
         val otherPeriod = saveStudent("other-checkpoint", grade = 1)
         val otherDate = saveStudent("other-date", grade = 1)
-        val absent = saveStudent("absent", grade = 1)
+        val outSleeping = saveStudent("out-sleeping", grade = 1)
         val deletedAbsence = saveStudent("deleted-absence", grade = 1)
         val expiredAbsence = saveStudent("expired-absence", grade = 1)
         saveStudent("grade-2", grade = 2)
@@ -126,10 +129,11 @@ class NotificationTargetQueryRepositoryTest(
 
         listOf(
             AttendanceEntity(checkpoint = checkpoint, type = attendanceType, user = attended, date = date),
+            AttendanceEntity(checkpoint = checkpoint, type = outgoingType, user = outgoing, date = date),
             AttendanceEntity(checkpoint = otherCheckpoint, type = attendanceType, user = otherPeriod, date = date),
             AttendanceEntity(checkpoint = checkpoint, type = attendanceType, user = otherDate, date = date.minusDays(1)),
         ).forEach { entityManager.persist(withAudit(it)) }
-        saveAbsence(absent, date, isDeleted = false, attendanceType = attendanceType)
+        saveAbsence(outSleeping, date, isDeleted = false, attendanceType = outSleepingType)
         saveAbsence(deletedAbsence, date, isDeleted = true, attendanceType = attendanceType)
         saveAbsence(expiredAbsence, date.minusDays(3), isDeleted = false, attendanceType = attendanceType)
         entityManager.flush()
