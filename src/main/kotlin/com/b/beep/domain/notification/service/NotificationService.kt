@@ -34,7 +34,10 @@ class NotificationService(
             title = "출석 시간입니다!",
             body = "지금부터 ${durationMinutes}분 간 출석이 가능합니다.",
         )
-        sendPushMessage(request, notificationTargetQueryRepository.findAllActiveStudentPublicIds(grades))
+        sendPushMessage(
+            request,
+            notificationTargetQueryRepository.findAllNotAttendedPublicIds(checkpointId, date, grades),
+        )
     }
 
     fun sendAttendanceReminder(checkpointId: Long, date: LocalDate) {

@@ -16,8 +16,10 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -104,7 +106,6 @@ class NotificationServiceTest {
     @ValueSource(strings = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"])
     fun `scopes start and reminder notifications to effective checkpoints for each grade`(dateText: String) {
         val date = LocalDate.parse(dateText)
-        whenever(targetRepository.findAllActiveStudentPublicIds(any())).thenReturn(listOf("student"))
         whenever(targetRepository.findAllNotAttendedPublicIds(any(), any(), any())).thenReturn(listOf("missing"))
         val expectedGrades = if (date.dayOfWeek == DayOfWeek.MONDAY) {
             mapOf(1L to listOf(2), 2L to listOf(1, 2), 3L to listOf(1, 2), 4L to listOf(1), 5L to listOf(1))
@@ -123,9 +124,9 @@ class NotificationServiceTest {
             if (grades == null) {
                 verifyNoInteractions(targetRepository, client)
             } else {
-                verify(targetRepository).findAllActiveStudentPublicIds(grades)
-                verify(targetRepository).findAllNotAttendedPublicIds(checkpointId, date, grades)
-                verify(client).send("출석 시간입니다!", "지금부터 20분 간 출석이 가능합니다.", listOf("student"))
+                verify(targetRepository, times(2)).findAllNotAttendedPublicIds(checkpointId, date, grades)
+                verifyNoMoreInteractions(targetRepository)
+                verify(client).send("출석 시간입니다!", "지금부터 20분 간 출석이 가능합니다.", listOf("missing"))
                 verify(client).send("출석 마감 임박!", "${checkpoint.name} 출석이 5분 후 마감됩니다.", listOf("missing"))
             }
         }
@@ -134,13 +135,14 @@ class NotificationServiceTest {
     @ParameterizedTest
     @ValueSource(ints = [10, 20, 30])
     fun `calculates attendance duration from checkpoint settings`(minutes: Int) {
+        val date = LocalDate.of(2026, 11, 16)
         val checkpoint = checkpoints.first { it.id == 2L }
         checkpoint.attendanceEndAt = checkpoint.attendanceStartAt.plusMinutes(minutes.toLong())
-        whenever(targetRepository.findAllActiveStudentPublicIds(listOf(1, 2))).thenReturn(listOf("student"))
+        whenever(targetRepository.findAllNotAttendedPublicIds(2L, date, listOf(1, 2))).thenReturn(listOf("missing"))
 
-        service.sendAttendanceStart(2L, LocalDate.of(2026, 11, 16))
+        service.sendAttendanceStart(2L, date)
 
-        verify(client).send("출석 시간입니다!", "지금부터 ${minutes}분 간 출석이 가능합니다.", listOf("student"))
+        verify(client).send("출석 시간입니다!", "지금부터 ${minutes}분 간 출석이 가능합니다.", listOf("missing"))
     }
 
     @Test
@@ -156,7 +158,6 @@ class NotificationServiceTest {
     @Test
     fun `skips scheduled notifications when no eligible students remain`() {
         val date = LocalDate.of(2026, 11, 16)
-        whenever(targetRepository.findAllActiveStudentPublicIds(listOf(1, 2))).thenReturn(emptyList())
         whenever(targetRepository.findAllNotAttendedPublicIds(2L, date, listOf(1, 2))).thenReturn(emptyList())
 
         service.sendAttendanceStart(2L, date)
@@ -168,7 +169,6 @@ class NotificationServiceTest {
     @Test
     fun `does not propagate scheduled notification failures`() {
         val date = LocalDate.of(2026, 11, 16)
-        whenever(targetRepository.findAllActiveStudentPublicIds(listOf(1, 2))).thenReturn(listOf("student"))
         whenever(targetRepository.findAllNotAttendedPublicIds(2L, date, listOf(1, 2))).thenReturn(listOf("missing"))
         whenever(client.send(any(), any(), any())).thenThrow(IllegalStateException("Dodam unavailable"))
 
