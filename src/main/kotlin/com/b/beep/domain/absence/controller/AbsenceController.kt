@@ -15,9 +15,11 @@ import jakarta.validation.Valid
 import jakarta.validation.constraints.Positive
 import org.springframework.data.domain.Pageable
 import org.springframework.data.web.PageableDefault
+import org.springframework.format.annotation.DateTimeFormat
 import org.springframework.http.HttpStatus
 import org.springframework.validation.annotation.Validated
 import org.springframework.web.bind.annotation.*
+import java.time.LocalDate
 
 @Tag(name = "외박자 관리", description = "외박자 관리 API")
 @Validated
@@ -50,16 +52,20 @@ class AbsenceController(
         return absenceService.createAbsence(request)
     }
 
-    @Operation(summary = "전체 외박자 조회")
+    @Operation(
+        summary = "외박·외출 목록 조회",
+        description = "date(yyyy-MM-dd)를 지정하면 해당 날짜의 관리 등록과 출석 기록을 함께 조회합니다. 생략하면 전체 등록 목록을 조회합니다."
+    )
     @GetMapping
     @ResponseStatus(HttpStatus.OK)
     fun getAbsences(
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) date: LocalDate?,
         @PageableDefault(size = 20, sort = ["id"]) pageable: Pageable
     ): PageResponse<AbsenceResponse> {
-        return PageResponse.from(absenceService.getAbsences(pageable))
+        return PageResponse.from(absenceService.getAbsences(pageable, date))
     }
 
-    @Operation(summary = "오늘 외박자 조회")
+    @Operation(summary = "오늘 외박·외출 목록 조회")
     @GetMapping("/today")
     @ResponseStatus(HttpStatus.OK)
     fun getAbsencesToday(
