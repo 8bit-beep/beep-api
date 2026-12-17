@@ -20,12 +20,12 @@ interface AbsenceRepository : JpaRepository<AbsenceEntity, Long> {
     @Query("""
     SELECT a FROM AbsenceEntity a
     WHERE a.isDeleted = false
-      AND a.startDate <= :today
-      AND a.endDate >= :today
-    ORDER BY a.startDate ASC
+      AND :date BETWEEN a.startDate AND a.endDate
+      AND a.type.name IN :typeNames
+    ORDER BY a.startDate ASC, a.id ASC
 """)
-    fun findAllByDateAndIsDeletedFalse(
-        @Param("today") today: LocalDate,
-        pageable: Pageable
-    ): Page<AbsenceEntity>
+    fun findActiveByDateAndTypes(
+        @Param("date") date: LocalDate,
+        @Param("typeNames") typeNames: Set<String>
+    ): List<AbsenceEntity>
 }

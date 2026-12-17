@@ -32,8 +32,11 @@ import java.time.LocalTime
 @Import(QueryDslConfig::class, OutSleepingQueryRepository::class)
 class OutSleepingQueryRepositoryTest(
     @Autowired private val repository: OutSleepingQueryRepository,
+    @Autowired private val absenceRepository: AbsenceRepository,
     @Autowired private val entityManager: EntityManager,
 ) {
+    private val types = setOf("외박", "외출")
+
     @Test
     fun `외박 등록과 수동 외박 출석을 학생별로 중복 없이 조회한다`() {
         val date = LocalDate.of(2026, 5, 20)
@@ -58,7 +61,7 @@ class OutSleepingQueryRepositoryTest(
         entityManager.flush()
 
         val result = repository.findAll(date)
-        val manuallyChangedUsers = repository.findAllManuallyChangedUsers(date)
+        val attendanceRows = repository.findAttendanceAbsences(date, types, includeWithdrawn = false)
 
         assertThat(result).containsExactly(
             OutSleepingQueryResult(null, "일반 외박", "수동 학생", 1, 2, 3, date, date),
@@ -83,7 +86,7 @@ class OutSleepingQueryRepositoryTest(
                 date,
             ),
         )
-        assertThat(manuallyChangedUsers.map { it.id }).containsExactly(manualStudent.id)
+        assertThat(attendanceRows.map { it.user.id }).containsExactly(manualStudent.id)
     }
 
     @Test
@@ -138,11 +141,12 @@ class OutSleepingQueryRepositoryTest(
         entityManager.flush()
 
         assertThat(repository.findAll(date)).isEmpty()
-        assertThat(repository.findAllManuallyChangedUsers(date)).isEmpty()
+        val rows = repository.findAttendanceAbsences(date, types, includeWithdrawn = true)
+        assertThat(rows.map { it.user.name to it.type.name }).containsExactly("다른 출석" to "외출")
     }
 
     @Test
-    fun `외박자 관리 등록이 있으면 수동 외박 대상에서 제외한다`() {
+    fun `외출 등록이 있으면 같은 외출 출석만 제외하고 외박 출석은 유지한다`() {
         val date = LocalDate.of(2026, 5, 20)
         val outSleepingType = saveType(AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME)
         val otherType = saveType("외출")
@@ -151,9 +155,61 @@ class OutSleepingQueryRepositoryTest(
 
         saveAbsence(student, otherType, date, date)
         saveAttendance(student, checkpoint, outSleepingType, date)
+        saveAttendance(student, saveCheckpoint("외출 교시"), otherType, date)
         entityManager.flush()
 
-        assertThat(repository.findAllManuallyChangedUsers(date)).isEmpty()
+        val rows = repository.findAttendanceAbsences(date, types, includeWithdrawn = false)
+        assertThat(rows.map { it.type.name }).containsExactly("외박")
+    }
+
+    @Test
+    fun `여러 체크포인트의 외박과 외출을 학생과 유형별로 한 건씩 조회한다`() {
+        val date = LocalDate.of(2026, 5, 20)
+        val student = saveStudent("manual", "수동 학생", 1, 1, 1)
+        val outgoing = saveType("외출")
+        saveAttendance(student, saveCheckpoint("1차"), outgoing, date)
+        saveAttendance(student, saveCheckpoint("2차"), outgoing, date)
+        saveAttendance(student, saveCheckpoint("3차"), saveType("외박"), date)
+        saveAttendance(student, saveCheckpoint("4차"), saveType("교실자습"), date)
+        saveAbsence(student, outgoing, date, date, isDeleted = true)
+        saveAbsence(student, outgoing, date.minusDays(1), date.minusDays(1))
+        entityManager.flush()
+        entityManager.clear()
+
+        val rows = repository.findAttendanceAbsences(date, types, includeWithdrawn = false)
+        assertThat(rows.map { it.type.name }).containsExactlyInAnyOrder("외박", "외출")
+        assertThat(rows.map { it.studentInfo.user.id }).containsOnly(student.id)
+        assertThat(repository.findAll(date).map { it.studentName }).containsExactly("수동 학생")
+    }
+
+    @Test
+    fun `자퇴생은 과거 조회에서 해당 날짜의 외박 외출 출석이 있을 때만 포함한다`() {
+        val date = LocalDate.of(2026, 5, 20)
+        val student = saveStudent("left", "자퇴 학생", 2, 1, 1, isDeleted = true)
+        saveAttendance(student, saveCheckpoint("저녁"), saveType("외박"), date)
+
+        assertThat(repository.findAttendanceAbsences(date, types, includeWithdrawn = false)).isEmpty()
+        assertThat(repository.findAttendanceAbsences(date, types, includeWithdrawn = true).single().user.id)
+            .isEqualTo(student.id)
+        assertThat(repository.findAttendanceAbsences(date.plusDays(1), types, includeWithdrawn = true)).isEmpty()
+        assertThat(repository.findAll(date)).isEmpty()
+    }
+
+    @Test
+    fun `날짜별 등록 조회는 시작일과 종료일을 포함하고 삭제된 등록과 다른 유형은 제외한다`() {
+        val date = LocalDate.of(2026, 5, 20)
+        val student = saveStudent("managed", "등록 학생", 1, 1, 1)
+        val overnight = saveType("외박")
+        val outgoing = saveType("외출")
+        saveAbsence(student, overnight, date.minusDays(1), date)
+        saveAbsence(student, outgoing, date, date.plusDays(1))
+        saveAbsence(student, overnight, date, date, isDeleted = true)
+        saveAbsence(student, outgoing, date.minusDays(2), date.minusDays(1))
+        saveAbsence(student, overnight, date.plusDays(1), date.plusDays(2))
+        saveAbsence(student, saveType("기타"), date, date)
+
+        val rows = absenceRepository.findActiveByDateAndTypes(date, types)
+        assertThat(rows.map { it.type.name }).containsExactlyInAnyOrder("외박", "외출")
     }
 
     private fun saveStudent(

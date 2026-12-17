@@ -12,6 +12,7 @@ import com.b.beep.domain.absence.error.AbsenceError
 import com.b.beep.domain.absence.repository.AbsenceExceptionRepository
 import com.b.beep.domain.absence.repository.AbsenceRepository
 import com.b.beep.domain.absence.repository.AbsenceUserRepository
+import com.b.beep.domain.absence.repository.AttendanceAbsence
 import com.b.beep.domain.absence.repository.OutSleepingQueryRepository
 import com.b.beep.domain.attendance.domain.entity.AttendanceEntity
 import com.b.beep.domain.attendance.domain.entity.AttendanceTypeEntity
@@ -148,16 +149,26 @@ class AbsenceService(
 
 
     @Transactional(readOnly = true)
-    fun getAbsences(pageable: Pageable): Page<AbsenceResponse> {
-        val sorted = absenceRepository.findAllByIsDeletedFalse(Pageable.unpaged())
-            .content
-            .map { it.toResponse() }
-            .map { it.copy(targetStudents = it.targetStudents.sortedWith(compareBy({ it.info?.grade ?: Int.MAX_VALUE }, { it.info?.classNumber ?: Int.MAX_VALUE }, { it.info?.num ?: Int.MAX_VALUE }))) }
-            .sortedWith(compareBy(
-                { it.targetStudents.firstOrNull()?.info?.grade ?: Int.MAX_VALUE },
-                { it.targetStudents.firstOrNull()?.info?.classNumber ?: Int.MAX_VALUE },
-                { it.targetStudents.firstOrNull()?.info?.num ?: Int.MAX_VALUE }
-            ))
+    fun getAbsences(pageable: Pageable, date: LocalDate? = null): Page<AbsenceResponse> {
+        val registrations = if (date == null) {
+            absenceRepository.findAllByIsDeletedFalse(Pageable.unpaged()).content
+        } else {
+            absenceRepository.findActiveByDateAndTypes(date, ABSENCE_TYPES)
+        }
+        val registered = registrations.map { absence ->
+            val response = absence.toResponse()
+            response.copy(targetStudents = response.targetStudents.sortedWith(studentOrder))
+        }
+        val fromAttendance = if (date == null) {
+            emptyList()
+        } else {
+            outSleepingQueryRepository.findAttendanceAbsences(
+                date, ABSENCE_TYPES, includeWithdrawn = date.isBefore(LocalDate.now(SEOUL))
+            ).map { it.toResponse(date) }
+        }
+
+        val sorted = (registered + fromAttendance)
+            .sortedWith(compareBy(nullsLast(studentOrder)) { it.targetStudents.firstOrNull() })
 
         if (pageable.isUnpaged) return PageImpl(sorted)
 
@@ -167,40 +178,8 @@ class AbsenceService(
     }
 
     @Transactional(readOnly = true)
-    fun getAbsencesToday(pageable: Pageable): Page<AbsenceResponse> {
-        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        val registeredAbsences = absenceRepository
-            .findAllByDateAndIsDeletedFalse(today, Pageable.unpaged())
-            .content
-            .map { it.toResponse() }
-            .map { it.copy(targetStudents = it.targetStudents.sortedWith(compareBy(
-                { it.info?.grade ?: Int.MAX_VALUE },
-                { it.info?.classNumber ?: Int.MAX_VALUE },
-                { it.info?.num ?: Int.MAX_VALUE }
-            ))) }
-
-        val manuallyChangedUsers = outSleepingQueryRepository.findAllManuallyChangedUsers(today)
-        val manuallyChangedAbsences = if (manuallyChangedUsers.isEmpty()) {
-            emptyList()
-        } else {
-            val outSleepingType = attendanceTypeService
-                .getAttendanceTypeEntityByName(AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME)
-            manuallyChangedUsers.map { user -> user.toManualOutSleepingResponse(today, outSleepingType) }
-        }
-
-        val sorted = (registeredAbsences + manuallyChangedAbsences)
-            .sortedWith(compareBy(
-                { it.targetStudents.firstOrNull()?.info?.grade ?: Int.MAX_VALUE },
-                { it.targetStudents.firstOrNull()?.info?.classNumber ?: Int.MAX_VALUE },
-                { it.targetStudents.firstOrNull()?.info?.num ?: Int.MAX_VALUE }
-            ))
-
-        if (pageable.isUnpaged) return PageImpl(sorted)
-
-        val start = pageable.offset.coerceAtMost(sorted.size.toLong()).toInt()
-        val end = (start + pageable.pageSize).coerceAtMost(sorted.size)
-        return PageImpl(sorted.subList(start, end), pageable, sorted.size.toLong())
-    }
+    fun getAbsencesToday(pageable: Pageable): Page<AbsenceResponse> =
+        getAbsences(pageable, LocalDate.now(SEOUL))
 
     fun updateAbsence(absenceId: Long, request: UpdateAbsenceRequest): UpdateAbsenceResponse {
         val absence = absenceRepository.findByIdAndIsDeletedFalse(absenceId)
@@ -342,32 +321,35 @@ class AbsenceService(
         )
     }
 
-    private fun UserEntity.toManualOutSleepingResponse(
-        date: LocalDate,
-        type: AttendanceTypeEntity,
-    ): AbsenceResponse {
-        val studentInfo = studentInfoRepository.findByUser(this)
-        return AbsenceResponse(
-            absenceId = null,
-            source = AbsenceSource.ATTENDANCE,
-            isGrouped = false,
-            targetStudents = listOf(
-                AbsenceStudentResponse(
-                    username = username,
-                    name = name,
-                    info = studentInfo?.let { StudentInfoResponse.of(it) },
-                )
-            ),
-            startDate = date,
-            endDate = date,
-            checkpoints = emptyList(),
-            reason = MANUAL_OUT_SLEEPING_REASON,
-            typeId = requireNotNull(type.id),
-            typeName = type.name,
-        )
-    }
+    private fun AttendanceAbsence.toResponse(date: LocalDate) = AbsenceResponse(
+        absenceId = null,
+        source = AbsenceSource.ATTENDANCE,
+        isGrouped = false,
+        targetStudents = listOf(
+            AbsenceStudentResponse(
+                username = user.username,
+                name = user.name,
+                info = StudentInfoResponse.of(studentInfo),
+            )
+        ),
+        startDate = date,
+        endDate = date,
+        checkpoints = emptyList(),
+        reason = type.name,
+        typeId = requireNotNull(type.id),
+        typeName = type.name,
+    )
 
     companion object {
-        const val MANUAL_OUT_SLEEPING_REASON = "외박"
+        private val SEOUL = ZoneId.of("Asia/Seoul")
+        private val ABSENCE_TYPES = setOf(
+            AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME,
+            AttendanceTypeEntity.OUTGOING_TYPE_NAME,
+        )
+        private val studentOrder = compareBy<AbsenceStudentResponse>(
+            { it.info?.grade ?: Int.MAX_VALUE },
+            { it.info?.classNumber ?: Int.MAX_VALUE },
+            { it.info?.num ?: Int.MAX_VALUE },
+        )
     }
 }

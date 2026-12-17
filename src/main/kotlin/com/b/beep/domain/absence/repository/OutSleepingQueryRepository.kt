@@ -4,8 +4,10 @@ import com.b.beep.domain.absence.domain.entity.QAbsenceEntity
 import com.b.beep.domain.absence.domain.entity.QAbsenceUserEntity
 import com.b.beep.domain.attendance.domain.entity.AttendanceTypeEntity
 import com.b.beep.domain.attendance.domain.entity.QAttendanceEntity
+import com.b.beep.domain.attendance.domain.entity.QAttendanceTypeEntity
 import com.b.beep.domain.user.domain.entity.QStudentInfoEntity
 import com.b.beep.domain.user.domain.entity.QUserEntity
+import com.b.beep.domain.user.domain.entity.StudentInfoEntity
 import com.b.beep.domain.user.domain.entity.UserEntity
 import com.b.beep.domain.user.domain.enums.UserRole
 import com.querydsl.jpa.JPAExpressions
@@ -126,58 +128,66 @@ class OutSleepingQueryRepository(
         )
     }
 
-    fun findAllManuallyChangedUsers(date: LocalDate): List<UserEntity> {
+    fun findAttendanceAbsences(
+        date: LocalDate,
+        typeNames: Set<String>,
+        includeWithdrawn: Boolean,
+    ): List<AttendanceAbsence> {
         val user = QUserEntity.userEntity
         val studentInfo = QStudentInfoEntity.studentInfoEntity
         val absenceUser = QAbsenceUserEntity.absenceUserEntity
         val absence = QAbsenceEntity.absenceEntity
         val attendance = QAttendanceEntity.attendanceEntity
+        val type = QAttendanceTypeEntity.attendanceTypeEntity
 
-        val hasManagedAbsence = JPAExpressions
+        // 같은 날 외출과 외박이 모두 있으면 등록과 같은 유형의 출석만 제외한다.
+        val hasMatchingRegistration = JPAExpressions
             .selectOne()
             .from(absenceUser)
             .join(absenceUser.absence, absence)
             .where(
                 absenceUser.user.id.eq(user.id),
+                absence.type.id.eq(type.id),
                 absence.isDeleted.isFalse,
                 absence.startDate.loe(date),
                 absence.endDate.goe(date),
             )
             .exists()
 
-        val hasOutSleepingAttendance = JPAExpressions
-            .selectOne()
-            .from(attendance)
-            .where(
-                attendance.user.id.eq(user.id),
-                attendance.date.eq(date),
-                attendance.type.name.eq(AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME),
-            )
-            .exists()
-
         return queryFactory
-            .selectFrom(user)
+            .selectDistinct(user, studentInfo, type)
+            .from(attendance)
+            .join(attendance.user, user)
+            .join(attendance.type, type)
             .join(studentInfo).on(studentInfo.user.id.eq(user.id))
             .where(
+                attendance.date.eq(date),
+                type.name.`in`(typeNames),
                 user.role.eq(UserRole.STUDENT),
-                user.isDeleted.isFalse,
-                hasOutSleepingAttendance,
-                hasManagedAbsence.not(),
+                if (includeWithdrawn) null else user.isDeleted.isFalse,
+                hasMatchingRegistration.not(),
             )
-            .orderBy(
-                studentInfo.grade.asc(),
-                studentInfo.classNumber.asc(),
-                studentInfo.num.asc(),
-                user.name.asc(),
-                user.id.asc(),
-            )
+            .orderBy(user.name.asc(), user.id.asc(), type.id.asc())
             .fetch()
+            .map { row ->
+                AttendanceAbsence(
+                    user = requireNotNull(row.get(user)),
+                    studentInfo = requireNotNull(row.get(studentInfo)),
+                    type = requireNotNull(row.get(type)),
+                )
+            }
     }
 
     companion object {
         const val MANUAL_OUT_SLEEPING_REASON = "일반 외박"
     }
 }
+
+data class AttendanceAbsence(
+    val user: UserEntity,
+    val studentInfo: StudentInfoEntity,
+    val type: AttendanceTypeEntity,
+)
 
 data class OutSleepingQueryResult(
     val publicId: String?,

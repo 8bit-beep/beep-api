@@ -7,6 +7,7 @@ import com.b.beep.domain.absence.domain.entity.AbsenceUserEntity
 import com.b.beep.domain.absence.repository.AbsenceExceptionRepository
 import com.b.beep.domain.absence.repository.AbsenceRepository
 import com.b.beep.domain.absence.repository.AbsenceUserRepository
+import com.b.beep.domain.absence.repository.AttendanceAbsence
 import com.b.beep.domain.absence.repository.OutSleepingQueryRepository
 import com.b.beep.domain.attendance.domain.entity.AttendanceTypeEntity
 import com.b.beep.domain.attendance.repository.AttendanceRepository
@@ -24,8 +25,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.InjectMocks
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
-import org.mockito.kotlin.never
-import org.mockito.kotlin.verify
+import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.springframework.data.domain.PageImpl
 import org.springframework.data.domain.PageRequest
@@ -35,6 +35,8 @@ import java.time.ZoneId
 
 @ExtendWith(MockitoExtension::class)
 class AbsenceServiceTest {
+    private val types = setOf("외박", "외출")
+
     @Mock
     private lateinit var absenceRepository: AbsenceRepository
 
@@ -88,23 +90,24 @@ class AbsenceServiceTest {
             type = outSleepingType,
         )
 
-        whenever(absenceRepository.findAllByDateAndIsDeletedFalse(today, Pageable.unpaged()))
-            .thenReturn(PageImpl(listOf(registeredAbsence)))
+        whenever(absenceRepository.findActiveByDateAndTypes(today, types))
+            .thenReturn(listOf(registeredAbsence))
         whenever(absenceUserRepository.findAllByAbsenceId(10L))
             .thenReturn(listOf(AbsenceUserEntity(user = registeredStudent, absence = registeredAbsence)))
         whenever(absenceExceptionRepository.findAllByAbsenceId(10L)).thenReturn(emptyList())
         whenever(studentInfoRepository.findByUser(registeredStudent))
             .thenReturn(studentInfo(registeredStudent, grade = 1))
-        whenever(studentInfoRepository.findByUser(manuallyChangedStudent))
-            .thenReturn(studentInfo(manuallyChangedStudent, grade = 2))
-        whenever(outSleepingQueryRepository.findAllManuallyChangedUsers(today))
-            .thenReturn(listOf(manuallyChangedStudent))
-        whenever(attendanceTypeService.getAttendanceTypeEntityByName(AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME))
-            .thenReturn(outSleepingType)
+        val manual = AttendanceAbsence(
+            manuallyChangedStudent, studentInfo(manuallyChangedStudent, grade = 2), outSleepingType
+        )
+        whenever(outSleepingQueryRepository.findAttendanceAbsences(today, types, includeWithdrawn = false))
+            .thenReturn(listOf(manual))
 
         val firstPage = service.getAbsencesToday(PageRequest.of(0, 1))
         val secondPage = service.getAbsencesToday(PageRequest.of(1, 1))
 
+        assertThat(service.getAbsences(Pageable.unpaged(), today).content)
+            .isEqualTo(firstPage.content + secondPage.content)
         assertThat(firstPage.totalElements).isEqualTo(2)
         val registeredResponse = firstPage.content.single()
         assertThat(registeredResponse.absenceId).isEqualTo(10L)
@@ -125,17 +128,33 @@ class AbsenceServiceTest {
     }
 
     @Test
-    fun `수동 외박 학생이 없으면 외박 출석 타입을 조회하지 않는다`() {
-        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        whenever(absenceRepository.findAllByDateAndIsDeletedFalse(today, Pageable.unpaged()))
+    fun `과거 출석은 선택한 날짜와 실제 외출 유형으로 표시하고 자퇴생도 조회한다`() {
+        val date = LocalDate.now(ZoneId.of("Asia/Seoul")).minusDays(3)
+        val user = student(3L, "past", "과거 학생").apply { isDeleted = true }
+        val outgoing = AttendanceTypeEntity(id = 17L, name = "외출")
+        whenever(outSleepingQueryRepository.findAttendanceAbsences(date, types, includeWithdrawn = true))
+            .thenReturn(listOf(AttendanceAbsence(user, studentInfo(user, 3), outgoing)))
+
+        val row = service.getAbsences(Pageable.unpaged(), date).content.single()
+
+        assertThat(row.source).isEqualTo(AbsenceSource.ATTENDANCE)
+        assertThat(row.absenceId).isNull()
+        assertThat(row.reason).isEqualTo("외출")
+        assertThat(row.typeName).isEqualTo("외출")
+        assertThat(row.typeId).isEqualTo(17L)
+        assertThat(row.startDate).isEqualTo(date)
+        assertThat(row.endDate).isEqualTo(date)
+        assertThat(row.targetStudents.single().username).isEqualTo("past")
+    }
+
+    @Test
+    fun `날짜를 생략하면 전체 관리 등록만 조회한다`() {
+        whenever(absenceRepository.findAllByIsDeletedFalse(Pageable.unpaged()))
             .thenReturn(PageImpl(emptyList()))
-        whenever(outSleepingQueryRepository.findAllManuallyChangedUsers(today)).thenReturn(emptyList())
 
-        val result = service.getAbsencesToday(Pageable.unpaged())
-
+        val result = service.getAbsences(Pageable.unpaged())
         assertThat(result.content).isEmpty()
-        verify(attendanceTypeService, never())
-            .getAttendanceTypeEntityByName(AttendanceTypeEntity.OUT_SLEEPING_TYPE_NAME)
+        verifyNoInteractions(outSleepingQueryRepository)
     }
 
     private fun student(id: Long, username: String, name: String) = UserEntity(
